@@ -8,7 +8,7 @@ struct ProcessMetrics{
     DWORD pid=0;
     DWORD ppid=0;
     string name;
-    double res_mb=0.0;
+    double rss_mb=0.0;
     double private_mb=0.0;
     double write_kb_s=0.0;
     double write_ops_s=0.0;
