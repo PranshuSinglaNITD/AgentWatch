@@ -6,6 +6,7 @@
 
 //Thread-safe producer-consumer handoff: Alerts are pushed into alert_queue_ guarded by a mutex and drained once per tick by the main thread.
 #include "telemetry.hpp"
+
 DirWatcher::DirWatcher(wstring directory_path, size_t rewrite_threshold, double window_sec)
     : directory_path_(move(directory_path)),
       rewrite_threshold_(rewrite_threshold),
@@ -14,6 +15,12 @@ DirWatcher::DirWatcher(wstring directory_path, size_t rewrite_threshold, double 
 
 DirWatcher::~DirWatcher() {
     stop();
+}
+
+DWORD WINAPI DirWatcher::thread_entry(LPVOID param) {
+    auto* self = static_cast<DirWatcher*>(param);
+    self->worker_loop();
+    return 0;
 }
 
 bool DirWatcher::start() {
@@ -27,7 +34,13 @@ bool DirWatcher::start() {
     }
 
     running_.store(true);
-    worker_ = thread(&DirWatcher::worker_loop, this);
+    worker_.reset(CreateThread(nullptr, 0, &DirWatcher::thread_entry, this, 0, nullptr));
+    if (!worker_.valid()) {
+        running_.store(false);
+        stop_event_.reset();
+        return false;
+    }
+
     return true;
 }
 
@@ -38,15 +51,16 @@ void DirWatcher::stop() {
     if (stop_event_.valid()) {
         SetEvent(stop_event_.get());
     }
-    if (worker_.joinable()) {
-        worker_.join();
+    if (worker_.valid()) {
+        WaitForSingleObject(worker_.get(), INFINITE);
+        worker_.reset();
     }
     stop_event_.reset();
 }
 
 vector<FileAlert> DirWatcher::drain_alerts() {
     vector<FileAlert> drained;
-    lock_guard<mutex> lock(queue_mutex_);
+    ScopedLock lock(queue_lock_);
     while (!alert_queue_.empty()) {
         drained.push_back(move(alert_queue_.front()));
         alert_queue_.pop();
@@ -100,7 +114,7 @@ void DirWatcher::worker_loop() {
         DWORD wait_res = WaitForMultipleObjects(2, events, FALSE, INFINITE);
 
         if (wait_res == WAIT_OBJECT_0) {
-            CancelIoEx(dir_handle.get(), &ov);
+            CancelIo(dir_handle.get());
             DWORD dummy = 0;
             GetOverlappedResult(dir_handle.get(), &ov, &dummy, TRUE);
             break;
@@ -119,10 +133,19 @@ void DirWatcher::worker_loop() {
         DWORD offset = 0;
 
         while (true) {
+            if (offset > bytes_transferred ||
+                bytes_transferred - offset < FIELD_OFFSET(FILE_NOTIFY_INFORMATION, FileName)) {
+                break;
+            }
+
             auto* info = reinterpret_cast<FILE_NOTIFY_INFORMATION*>(buffer + offset);
 
             if (info->Action == FILE_ACTION_MODIFIED || info->Action == FILE_ACTION_ADDED) {
                 size_t wchar_len = info->FileNameLength / sizeof(WCHAR);
+                if (offset + FIELD_OFFSET(FILE_NOTIFY_INFORMATION, FileName) +
+                        info->FileNameLength > bytes_transferred) {
+                    break;
+                }
                 wstring wname(info->FileName, wchar_len);
                 string fname = wide_to_ascii(wname);
 
@@ -142,7 +165,7 @@ void DirWatcher::worker_loop() {
                     }
                     if (cooldown_ok) {
                         last_alert[fname] = now;
-                        lock_guard<mutex> lock(queue_mutex_);
+                        ScopedLock lock(queue_lock_);
                         alert_queue_.push(FileAlert{fname, hits.size(), window_sec_});
                     }
                 }

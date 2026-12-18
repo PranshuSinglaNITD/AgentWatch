@@ -99,7 +99,7 @@ int main(int argc, char* argv[]) {
         }
 
         for (int i = 0; i < 10 && g_running.load(); ++i) {
-            this_thread::sleep_for(chrono::milliseconds(100));
+            Sleep(100);
         }
     }
 

@@ -28,7 +28,7 @@ int main() {
             ofstream out("test_watch_dir/simulated_brain.log", ios::binary | ios::trunc);
             out.write(payload.data(), static_cast<streamsize>(payload.size()));
             out.flush();
-            this_thread::sleep_for(chrono::milliseconds(180));
+            Sleep(180);
         }
 
         cout << "Tick " << sec << "/25 | Leaked: " << (sec * 8) << " MB\n";
